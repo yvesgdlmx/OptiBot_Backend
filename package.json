@@ -1,0 +1,35 @@
+{
+    "name": "whatsapp-empresa-backend",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "main": "index.js",
+    "engines": {
+        "node": ">=22"
+    },
+    "scripts": {
+        "dev": "node --watch index.js",
+        "start": "node index.js",
+        "test": "node --test",
+        "test:integracion": "node --env-file-if-exists=.env --test tests/mysql.integracion.test.js tests/panel.integracion.test.js tests/sincronizacion.integracion.test.js",
+        "bd:migrar": "node --env-file-if-exists=.env scripts/baseDatos.js migrar",
+        "bd:comprobar": "node --env-file-if-exists=.env scripts/baseDatos.js comprobar",
+        "usuario:crear": "node --env-file-if-exists=.env scripts/crearUsuario.js",
+        "usuario:prueba": "node --env-file-if-exists=.env scripts/crearUsuarioPrueba.js",
+        "datos:demo": "node --env-file-if-exists=.env scripts/crearDatosDemo.js",
+        "format": "prettier --write index.js config controllers models routes services middleware helpers scripts tests package.json .prettierrc.json",
+        "format:check": "prettier --check index.js config controllers models routes services middleware helpers scripts tests package.json .prettierrc.json"
+    },
+    "dependencies": {
+        "bcrypt": "^6.0.0",
+        "cors": "^2.8.6",
+        "dotenv": "^18.0.9",
+        "exceljs": "^4.4.0",
+        "express": "^5.1.0",
+        "mysql2": "^3.24.6",
+        "sequelize": "^6.37.8"
+    },
+    "devDependencies": {
+        "prettier": "3.9.10"
+    }
+}

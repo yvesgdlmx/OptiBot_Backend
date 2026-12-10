@@ -1,0 +1,24 @@
+# Dependencias
+node_modules/
+
+# Credenciales y configuracion local
+.env
+.env.*
+!.env.example
+
+# Registros y cobertura de pruebas
+*.log
+logs/
+coverage/
+.nyc_output/
+
+# Archivos generados y temporales
+dist/
+.cache/
+tmp/
+temp/
+*.tmp
+
+# Archivos del sistema operativo
+.DS_Store
+Thumbs.db
