@@ -17,7 +17,6 @@ export function leerConfiguracion(entorno = process.env) {
             'WHATSAPP_ACCESS_TOKEN',
             'WHATSAPP_PHONE_NUMBER_ID',
             'WHATSAPP_GRAPH_VERSION',
-            'WHATSAPP_TEST_RECIPIENTS',
         )
     }
 
@@ -52,15 +51,18 @@ export function leerConfiguracion(entorno = process.env) {
 
     const destinatarios = (entorno.WHATSAPP_TEST_RECIPIENTS || '')
         .split(',')
-        .map((valor) => valor.trim())
+        .map((valor) => {
+            return valor.trim()
+        })
         .filter(Boolean)
 
     if (
         modo === 'live' &&
         (!/^v\d+\.\d+$/.test(entorno.WHATSAPP_GRAPH_VERSION) ||
             !/^\d+$/.test(entorno.WHATSAPP_PHONE_NUMBER_ID) ||
-            !destinatarios.length ||
-            destinatarios.some((valor) => !/^\d{7,15}$/.test(valor)))
+            destinatarios.some((valor) => {
+                return !/^\d{7,15}$/.test(valor)
+            }))
     ) {
         throw new Error('Revisar versión Graph, identificador del número y destinatarios de prueba')
     }

@@ -10,9 +10,15 @@ export function normalizarTelefono(telefono) {
 
 export function obtenerDestinatarioAutorizado(telefono, destinatarios) {
     const telefonoNormalizado = normalizarTelefono(telefono)
-    const autorizado = destinatarios.some(
-        (destinatario) => normalizarTelefono(destinatario) === telefonoNormalizado,
-    )
+
+    // Sin lista de pruebas, se permite atender a cualquier numero.
+    if (destinatarios.length === 0) {
+        return telefonoNormalizado
+    }
+
+    const autorizado = destinatarios.some((destinatario) => {
+        return normalizarTelefono(destinatario) === telefonoNormalizado
+    })
 
     return autorizado ? telefonoNormalizado : undefined
 }
