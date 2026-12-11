@@ -4,6 +4,7 @@ import { leerConfiguracion } from '../config/entorno.js'
 import Usuario from '../models/Usuario.js'
 import Conversacion from '../models/Conversacion.js'
 import EventoAtencion from '../models/EventoAtencion.js'
+import Mensaje from '../models/Mensaje.js'
 import { validarId } from '../helpers/erroresHttp.js'
 import {
     obtenerPeriodoIndicadores,
@@ -101,6 +102,27 @@ export const obtenerIndicadores = async (req, res) => {
                 raw: true,
                 ...opciones,
             })
+            const fechaBot = fn(
+                'DATE',
+                fn('CONVERT_TZ', col('mensajes.creado_en'), '+00:00', '-06:00'),
+            )
+            const actividadDiariaBot = await Mensaje.findAll({
+                attributes: [
+                    [fechaBot, 'fecha'],
+                    [fn('COUNT', fn('DISTINCT', col('mensajes.conversacion_id'))), 'cantidad'],
+                ],
+                include: incluirConversacion(),
+                where: {
+                    creado_en: { [Op.gte]: periodo.inicio, [Op.lt]: periodo.fin },
+                    direccion: 'saliente',
+                    usuario_id: null,
+                    procesamiento: 'aceptado',
+                    estado_entrega: { [Op.or]: [{ [Op.is]: null }, { [Op.ne]: 'fallido' }] },
+                },
+                group: [fechaBot],
+                raw: true,
+                ...opciones,
+            })
             const datos = new Map(porUsuario.map((fila) => [String(fila.usuario_id), fila]))
             const cargas = new Map(
                 pendientes.map((fila) => [String(fila.usuario_id), Number(fila.cantidad)]),
@@ -129,6 +151,7 @@ export const obtenerIndicadores = async (req, res) => {
                 ),
                 equipo: filas,
                 actividadDiaria: completarActividadDiaria(periodo, actividadDiaria),
+                actividadDiariaBot: completarActividadDiaria(periodo, actividadDiariaBot),
                 usuarios: usuarios.map((fila) => ({ id: String(fila.id), nombre: fila.nombre })),
                 simulacion: configuracion.modo === 'mock',
             }

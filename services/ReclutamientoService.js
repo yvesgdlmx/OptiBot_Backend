@@ -43,46 +43,88 @@ class ReclutamientoService {
         return desde <= fecha.getTime() && fecha.getTime() < hasta
     }
 
-    opciones(nodo, vacantes, fecha) {
-        if (nodo === 'V00') {
-            const disponibles = [
-                ...this.areas
-                    .filter((area) => {
-                        const vacante = vacantes.find(
-                            (fila) => fila.clave === area.clave && fila.activa,
-                        )
-                        const hayTurnos = (this.nodos[area.nodo]?.opciones || []).some(
-                            ([, , destino]) =>
-                                destino !== 'M00' && this.vigente(this.turnos[destino], fecha),
-                        )
-                        return (
-                            vacante &&
-                            area.activo !== false &&
-                            hayTurnos &&
-                            this.vigente({ ...area, activo: true }, fecha)
-                        )
-                    })
-                    .map((area) => [area.opcion, area.nombre, area.nodo]),
+    resolverRedireccion(codigo) {
+        const visitados = new Set()
+        while (this.redirecciones[codigo] && !visitados.has(codigo)) {
+            visitados.add(codigo)
+            codigo = this.redirecciones[codigo]
+        }
+        return codigo
+    }
+
+    pasoDisponible(codigo, vacantes, fecha) {
+        codigo = this.resolverRedireccion(codigo)
+        if (['I00', 'C00'].includes(codigo)) {
+            return this.mostrarTramitesPendientes
+        }
+        const nodo = this.nodos[codigo]
+        if (!nodo || nodo.habilitado === false) {
+            return false
+        }
+        const area = this.areas.find((fila) => fila.clave === nodo.area || fila.nodo === codigo)
+        if (area) {
+            const hayTurnos = this.opcionesConfiguradas(area.nodo).some(([, , destino]) => {
+                return (
+                    this.turnos[destino] &&
+                    this.nodos[destino] &&
+                    this.nodos[destino].habilitado !== false &&
+                    this.vigente(this.turnos[destino], fecha)
+                )
+            })
+            if (
+                !this.vigente({ ...area, activo: area.activo !== false }, fecha) ||
+                !this.nodos[area.nodo] ||
+                this.nodos[area.nodo].habilitado === false ||
+                !hayTurnos ||
+                !vacantes.some((vacante) => vacante.clave === area.clave && vacante.activa)
+            ) {
+                return false
+            }
+        }
+        return !Object.hasOwn(this.turnos, codigo) || this.vigente(this.turnos[codigo], fecha)
+    }
+
+    opcionesConfiguradas(codigo) {
+        const nodo = this.nodos[codigo]
+        if (nodo?.opciones) {
+            return nodo.opciones
+        }
+        if (codigo === 'V00' && nodo) {
+            return [
+                ...this.areas.map((area) => [area.opcion, area.nombre, area.nodo]),
                 ['0', 'Menú principal', 'M00'],
             ]
-            if (this.nodos.V00.opciones) {
-                return this.nodos.V00.opciones.filter(([, , destino]) => {
-                    const area = this.areas.find((fila) => fila.nodo === destino)
-                    return area
-                        ? disponibles.some(([, , nodo]) => nodo === destino)
-                        : !!this.nodos[destino]
-                })
-            }
-            return disponibles
         }
-        return (this.nodos[nodo]?.opciones || []).filter(([, , destino]) => {
-            if (['I00', 'C00'].includes(destino)) {
-                return this.mostrarTramitesPendientes
+        if (nodo?.rutas) {
+            return nodo.texto.split('\n').flatMap((linea) => {
+                const opcion = linea.match(/^(\d+)\.\s*(.+)$/)
+                return opcion && nodo.rutas[opcion[1]]
+                    ? [[opcion[1], opcion[2], nodo.rutas[opcion[1]]]]
+                    : []
+            })
+        }
+        return []
+    }
+
+    obtenerAlcanzables(vacantes, fecha) {
+        const alcanzables = new Set()
+        const pendientes = ['M00', 'H00']
+        while (pendientes.length) {
+            const codigo = this.resolverRedireccion(pendientes.shift())
+            if (alcanzables.has(codigo) || !this.pasoDisponible(codigo, vacantes, fecha)) {
+                continue
             }
-            return (
-                !!this.nodos[destino] &&
-                (!Object.hasOwn(this.turnos, destino) || this.vigente(this.turnos[destino], fecha))
-            )
+            alcanzables.add(codigo)
+            for (const [, , destino] of this.opciones(codigo, vacantes, fecha)) {
+                pendientes.push(destino)
+            }
+        }
+        return alcanzables
+    }
+
+    opciones(nodo, vacantes, fecha) {
+        return this.opcionesConfiguradas(nodo).filter(([, , destino]) => {
+            return this.pasoDisponible(destino, vacantes, fecha)
         })
     }
 
@@ -93,7 +135,13 @@ class ReclutamientoService {
         if (nodo === 'M00') {
             return `${datosNodo.texto}\n${menu}\n${datosNodo.pie ?? 'Escribe el número de tu elección.'}`
         }
-        return menu ? `${datosNodo.texto}\n${menu}` : datosNodo.texto
+        const texto = datosNodo.rutas
+            ? datosNodo.texto
+                  .split('\n')
+                  .filter((linea) => !/^\d+\./.test(linea))
+                  .join('\n')
+            : datosNodo.texto
+        return menu ? `${texto}\n${menu}` : texto
     }
 
     async resolver({ conversacion, texto, fecha = new Date(), transaccion }) {
@@ -125,7 +173,7 @@ class ReclutamientoService {
         const opcion = normalizarOpcion(texto)
         const anterior = sesion.datos?.flujoMaestro || {}
         let historial = Array.isArray(anterior.anteriores)
-            ? anterior.anteriores.filter((nodo) => Object.hasOwn(this.nodos, nodo)).slice(-30)
+            ? anterior.anteriores.filter((nodo) => typeof nodo === 'string').slice(-30)
             : []
         let retirado = this.redirecciones[sesion.paso]
         const visitados = new Set()
@@ -134,8 +182,42 @@ class ReclutamientoService {
             retirado = this.redirecciones[retirado]
         }
         const actual = retirado || (Object.hasOwn(this.nodos, sesion.paso) ? sesion.paso : 'M00')
+        const alcanzables = this.obtenerAlcanzables(vacantes, fecha)
+        const disponible = (codigo) =>
+            this.pasoDisponible(codigo, vacantes, fecha) &&
+            alcanzables.has(this.resolverRedireccion(codigo))
+        const indiceBloqueado = historial.findIndex((codigo) => !disponible(codigo))
+        const areaAnteriorSesion = this.areas.find((area) => area.clave === anterior.area)
+        const areaCerrada = areaAnteriorSesion && !disponible(areaAnteriorSesion.nodo)
+        const turnoCerrado = anterior.turno && !disponible(anterior.turno)
+        const recuperar =
+            !disponible(actual) ||
+            indiceBloqueado >= 0 ||
+            areaCerrada ||
+            turnoCerrado ||
+            (!retirado && !Object.hasOwn(this.nodos, sesion.paso))
+        const elegirRegreso = () => {
+            if (indiceBloqueado >= 0) {
+                historial = historial.slice(0, indiceBloqueado)
+            }
+            while (historial.length) {
+                const codigo = this.resolverRedireccion(historial.pop())
+                if (
+                    codigo !== 'H00' &&
+                    disponible(codigo) &&
+                    this.opciones(codigo, vacantes, fecha).length
+                ) {
+                    return codigo
+                }
+            }
+            if (areaAnteriorSesion && disponible(areaAnteriorSesion.nodo)) {
+                return areaAnteriorSesion.nodo
+            }
+            return areaAnteriorSesion && disponible('V00') ? 'V00' : 'M00'
+        }
         let destino = actual
         let pendiente = null
+        let avisoDesactivado = false
         const volverMenu = ['menu', 'inicio', 'reiniciar', 'cancelar', 'salir'].includes(opcion)
         if (volverMenu) {
             destino = 'M00'
@@ -150,6 +232,9 @@ class ReclutamientoService {
             ].includes(opcion)
         ) {
             destino = 'H00'
+        } else if (recuperar) {
+            destino = elegirRegreso()
+            avisoDesactivado = true
         } else if (['atras', 'volver'].includes(opcion)) {
             destino = historial.pop() || 'M00'
         } else if (!retirado) {
@@ -157,41 +242,28 @@ class ReclutamientoService {
             const elegida = opciones.find(
                 ([numero, nombre]) => opcion === numero || opcion === normalizarOpcion(nombre),
             )
-            destino = elegida?.[2] || this.nodos[actual].rutas?.[opcion] || actual
+            destino = this.resolverRedireccion(elegida?.[2] || actual)
+            const anteriorElegida = this.opcionesConfiguradas(actual).find(
+                ([numero, nombre]) => opcion === numero || opcion === normalizarOpcion(nombre),
+            )
+            avisoDesactivado =
+                !elegida &&
+                anteriorElegida &&
+                !['I00', 'C00'].includes(anteriorElegida[2]) &&
+                !this.pasoDisponible(anteriorElegida[2], vacantes, fecha)
             if (['I00', 'C00'].includes(destino)) {
                 pendiente = destino
                 destino = 'M00'
             }
         }
-        // Revalidar disponibilidad tambien al volver con ATRAS o continuar una sesion anterior.
-        const disponibles = this.opciones('V00', vacantes, fecha).map(([, , nodo]) => nodo)
-        const areaClave = this.nodos[destino]?.area
-        const area = this.areas.find((fila) => fila.clave === areaClave)
-        const claveAnterior = this.nodos[actual]?.area || (actual === 'P20' ? anterior.area : null)
-        const areaAnterior = this.areas.find((fila) => fila.clave === claveAnterior)
-        const rutaGeneral = ['M00', 'V00', 'H00'].includes(destino)
-        if (!rutaGeneral && areaAnterior && !disponibles.includes(areaAnterior.nodo)) {
-            destino = 'V00'
-        } else if (
-            !rutaGeneral &&
-            areaAnterior &&
-            anterior.turno &&
-            !this.vigente(this.turnos[anterior.turno], fecha) &&
-            ![areaAnterior.nodo, 'P00', 'T00', 'L00'].includes(destino)
-        ) {
-            destino = areaAnterior.nodo
-        }
-        if (area && !disponibles.includes(area.nodo)) {
-            destino = 'V00'
-        } else if (
-            Object.hasOwn(this.turnos, destino) &&
-            !this.vigente(this.turnos[destino], fecha)
-        ) {
-            destino = area?.nodo || 'V00'
+        destino = this.resolverRedireccion(destino)
+        if (!disponible(destino)) {
+            destino = elegirRegreso()
+            avisoDesactivado = true
         }
         if (destino === 'M00') {
             historial = []
-        } else if (destino !== actual && !['atras', 'volver'].includes(opcion)) {
+        } else if (destino !== actual && !recuperar && !['atras', 'volver'].includes(opcion)) {
             historial = [...historial, actual].slice(-30)
         }
         const areaDestino = this.areas.find((fila) => fila.clave === this.nodos[destino]?.area)
@@ -206,12 +278,12 @@ class ReclutamientoService {
                 anteriores: historial,
                 area: ['M00', 'V00'].includes(destino)
                     ? null
-                    : areaDestino?.clave || anterior.area || null,
+                    : areaDestino?.clave || (recuperar ? null : anterior.area) || null,
                 turno: ['M00', 'V00', 'P00', 'T00', 'L00'].includes(destino)
                     ? null
                     : Object.hasOwn(this.turnos, destino)
                       ? destino
-                      : anterior.turno || null,
+                      : (recuperar ? null : anterior.turno) || null,
             },
         }
         await sesion.update(
@@ -219,12 +291,19 @@ class ReclutamientoService {
             { transaction: transaccion },
         )
         const textoRespuesta = this.presentar(destino, vacantes, fecha)
+        const aviso = pendiente
+            ? this.avisosPendientes[pendiente] ||
+              'Este trámite todavía no está habilitado en este canal.'
+            : avisoDesactivado
+              ? 'Esta opción ya no está disponible. Te mostramos el menú disponible para continuar.'
+              : ''
         return {
             derivarHumano: destino === 'H00',
             esAcuseDerivacion: destino === 'H00',
-            texto: pendiente
-                ? `${this.avisosPendientes[pendiente] || 'Este trámite todavía no está habilitado en este canal.'}\n\n${textoRespuesta}`
-                : textoRespuesta,
+            texto:
+                aviso && aviso.length + 2 + textoRespuesta.length <= 4096
+                    ? `${aviso}\n\n${textoRespuesta}`
+                    : textoRespuesta,
         }
     }
 }

@@ -9,6 +9,63 @@ import {
 } from '../helpers/configuracionFlujo.js'
 import { NODOS_MAESTRO } from '../config/flujoMaestro.js'
 import ReclutamientoService from '../services/ReclutamientoService.js'
+import { REFERENCIA_DOCUMENTO } from '../config/referenciaFlujo.js'
+
+test('grupos y columnas admiten grupos vacios, conservan el motor y rechazan metadatos ambiguos', () => {
+    const flujo = crearFlujoInicial()
+    const antes = compilarFlujo(flujo)
+    flujo.grupos = [...new Set(flujo.nodos.map((nodo) => nodo.grupo))].map((nombre, columna) => ({
+        nombre,
+        columna,
+    }))
+    flujo.grupos.push({ nombre: 'Seguimiento', columna: flujo.grupos.length })
+    assert.deepEqual(validarEstructuraFlujo(flujo), [])
+    assert.deepEqual(compilarFlujo(flujo), antes)
+    assert.deepEqual(quitarNodosRetirados(JSON.parse(JSON.stringify(flujo))).grupos, flujo.grupos)
+    for (const grupos of [
+        null,
+        [null],
+        [{ nombre: ' ', columna: 0 }],
+        [{ nombre: 'Grupo', columna: 100 }],
+        [{ nombre: 'Grupo', columna: 1.5 }],
+        [...flujo.grupos, { nombre: 'Grupo duplicado', columna: 0 }],
+        [...flujo.grupos, { nombre: 'SEGUIMIENTO', columna: 99 }],
+        [],
+    ]) {
+        assert.ok(validarEstructuraFlujo({ ...flujo, grupos }).length > 0)
+    }
+})
+
+test('la distribucion visual conserva motor, controles y sesiones con identificadores historicos', () => {
+    const flujo = crearFlujoInicial()
+    const antes = compilarFlujo(flujo)
+    flujo.nodos = flujo.nodos.map((nodo, fila) => ({ ...nodo, posicion: { columna: 2, fila } }))
+    assert.deepEqual(validarEstructuraFlujo(flujo), [])
+    assert.deepEqual(compilarFlujo(flujo), antes)
+    assert.deepEqual(quitarNodosRetirados(JSON.parse(JSON.stringify(flujo))), flujo)
+    for (const posicion of [
+        null,
+        { columna: -1, fila: 0 },
+        { columna: 0, fila: 100 },
+        { columna: 0.5, fila: 1 },
+    ]) {
+        const invalido = structuredClone(flujo)
+        invalido.nodos[0].posicion = posicion
+        assert.match(validarEstructuraFlujo(invalido).join(' '), /posición/)
+    }
+    flujo.nodos[1].posicion = flujo.nodos[0].posicion
+    assert.match(validarEstructuraFlujo(flujo).join(' '), /misma posición/)
+})
+
+test('quita indicaciones originales de IT sin borrar notas personalizadas del administrador', () => {
+    const flujo = crearFlujoInicial()
+    assert.ok(flujo.nodos.every((nodo) => nodo.nota === ''))
+    flujo.nodos[0].nota = REFERENCIA_DOCUMENTO[flujo.nodos[0].codigo].nota
+    flujo.nodos[1].nota = 'Nota escrita por el administrador'
+    const limpio = quitarNodosRetirados(flujo)
+    assert.equal(limpio.nodos[0].nota, '')
+    assert.equal(limpio.nodos[1].nota, 'Nota escrita por el administrador')
+})
 
 test('editor conserva los 28 pasos utiles y los mensajes del bloque aprobado', () => {
     const configuracion = crearFlujoInicial()

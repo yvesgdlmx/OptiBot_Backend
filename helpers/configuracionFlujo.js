@@ -20,6 +20,19 @@ export function quitarNodosRetirados(configuracion) {
                 }
                 return {
                     ...nodo,
+                    estado:
+                        nodo.estado === 'retirado' && nodo.habilitado === undefined
+                            ? 'activo'
+                            : nodo.estado,
+                    habilitado:
+                        nodo.habilitado === undefined
+                            ? nodo.estado !== 'retirado' &&
+                              (
+                                  configuracion.areas?.find((area) => area?.nodo === nodo.codigo) ||
+                                  configuracion.turnos?.[nodo.codigo]
+                              )?.activo !== false
+                            : nodo.habilitado,
+                    nota: nodo.nota === REFERENCIA_DOCUMENTO[nodo.codigo]?.nota ? '' : nodo.nota,
                     // Actualizar solo el texto anterior de fabrica; conservar las ediciones del administrador.
                     texto:
                         nodo.codigo === 'H00' && nodo.texto === textoRhAnterior
@@ -110,6 +123,7 @@ export function crearFlujoInicial() {
                 }
                 return {
                     codigo,
+                    habilitado: true,
                     titulo: original?.titulo || referencia.titulo,
                     texto,
                     grupo: grupos[codigo[0]] || 'Otros',
@@ -117,7 +131,7 @@ export function crearFlujoInicial() {
                     area: original?.area || '',
                     opciones,
                     pie: codigo === 'M00' ? 'Escribe el número de tu elección.' : '',
-                    nota: referencia.nota || '',
+                    nota: '',
                     redireccion: '',
                     continuacion: codigo === 'I01' ? 'I02' : codigo === 'C01' ? 'C02' : '',
                     avisoNoDisponible: TRAMITES_PENDIENTES.includes(codigo)
@@ -146,6 +160,40 @@ export function validarEstructuraFlujo(configuracion) {
         return ['El flujo debe contener entre 1 y 100 pasos']
     }
     const codigos = new Set()
+    const posiciones = new Set()
+    if (configuracion.grupos !== undefined) {
+        if (!Array.isArray(configuracion.grupos) || configuracion.grupos.length > 100) {
+            errores.push('El mapa admite hasta 100 grupos')
+        } else {
+            const nombres = new Set()
+            const columnas = new Set()
+            for (const grupo of configuracion.grupos) {
+                if (
+                    !grupo ||
+                    typeof grupo.nombre !== 'string' ||
+                    !grupo.nombre.trim() ||
+                    grupo.nombre.length > 50 ||
+                    !Number.isInteger(grupo.columna) ||
+                    grupo.columna < 0 ||
+                    grupo.columna > 99
+                ) {
+                    errores.push('Cada grupo debe tener un nombre y una columna entre 0 y 99')
+                    continue
+                }
+                const nombre = grupo.nombre.trim().toLocaleLowerCase('es-MX')
+                if (nombres.has(nombre) || columnas.has(grupo.columna)) {
+                    errores.push('Los grupos deben tener nombres y columnas diferentes')
+                }
+                nombres.add(nombre)
+                columnas.add(grupo.columna)
+            }
+            for (const nodo of configuracion.nodos) {
+                if (nodo && !configuracion.grupos.some((grupo) => grupo?.nombre === nodo.grupo)) {
+                    errores.push(`${nodo.codigo}: selecciona un grupo existente`)
+                }
+            }
+        }
+    }
     for (const nodo of configuracion.nodos) {
         if (
             !nodo ||
@@ -157,6 +205,35 @@ export function validarEstructuraFlujo(configuracion) {
             continue
         }
         codigos.add(nodo.codigo)
+        if (nodo.habilitado !== undefined && typeof nodo.habilitado !== 'boolean') {
+            errores.push(`${nodo.codigo}: habilitado debe ser verdadero o falso`)
+        }
+        if (
+            ['M00', 'V00', 'H00', ...TRAMITES_PENDIENTES].includes(nodo.codigo) &&
+            nodo.habilitado === false
+        ) {
+            errores.push(`${nodo.codigo}: este paso está protegido o es un trámite pendiente`)
+        }
+        if (
+            nodo.posicion !== undefined &&
+            (!nodo.posicion ||
+                typeof nodo.posicion !== 'object' ||
+                !['columna', 'fila'].every((eje) => {
+                    return (
+                        Number.isInteger(nodo.posicion[eje]) &&
+                        nodo.posicion[eje] >= 0 &&
+                        nodo.posicion[eje] <= 99
+                    )
+                }))
+        ) {
+            errores.push(`${nodo.codigo}: la posición debe tener fila y columna entre 0 y 99`)
+        } else if (nodo.posicion) {
+            const clave = `${nodo.posicion.columna}:${nodo.posicion.fila}`
+            if (posiciones.has(clave)) {
+                errores.push(`${nodo.codigo}: dos pasos no pueden ocupar la misma posición`)
+            }
+            posiciones.add(clave)
+        }
         for (const [campo, maximo] of [
             ['titulo', 120],
             ['texto', 4096],
@@ -321,7 +398,7 @@ export function revisarConexionesFlujo(configuracion) {
             if (
                 nodo.estado === 'activo' &&
                 nodos.has(destino) &&
-                nodos.get(destino).estado !== 'activo' &&
+                nodos.get(destino).estado === 'pendiente' &&
                 !['I00', 'C00'].includes(destino)
             ) {
                 errores.push(`${nodo.codigo}: conecta con ${destino}, que no está activo`)
@@ -370,6 +447,7 @@ export function compilarFlujo(configuracion) {
                     texto: nodo.texto,
                     pie: nodo.pie,
                     area: nodo.area,
+                    habilitado: nodo.habilitado !== false,
                     opciones: nodo.opciones.map((opcion) => [
                         opcion.numero,
                         opcion.etiqueta,
@@ -384,7 +462,7 @@ export function compilarFlujo(configuracion) {
         const opcion = opcionesVacantes.find((fila) => fila.destino === area.nodo)
         return {
             ...area,
-            activo: area.activo && !!nodos[area.nodo] && !!opcion,
+            activo: !!nodos[area.nodo] && nodos[area.nodo].habilitado && !!opcion,
             opcion: opcion?.numero || area.opcion,
             nombre: opcion?.etiqueta || area.nombre,
         }
@@ -392,7 +470,7 @@ export function compilarFlujo(configuracion) {
     const turnos = Object.fromEntries(
         Object.entries(configuracion.turnos).map(([codigo, control]) => [
             codigo,
-            { ...control, activo: control.activo && !!nodos[codigo] },
+            { ...control, activo: !!nodos[codigo] && nodos[codigo].habilitado },
         ]),
     )
     const redirecciones = {

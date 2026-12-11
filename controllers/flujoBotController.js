@@ -45,6 +45,10 @@ export const obtenerFlujoBot = async (req, res) => {
                 ...area,
                 activo: vacantes.find((fila) => fila.clave === area.clave)?.activa ?? false,
             }))
+            resultado.configuracion.nodos = resultado.configuracion.nodos.map((nodo) => {
+                const area = resultado.configuracion.areas.find((fila) => fila.nodo === nodo.codigo)
+                return area ? { ...nodo, habilitado: area.activo } : nodo
+            })
         }
         res.set('Cache-Control', 'no-store')
         return res.json(resultado)
@@ -125,10 +129,9 @@ export const publicarFlujoBot = async (req, res) => {
             ) {
                 throw errorHttp(400, 'Este borrador ya está publicado')
             }
-            for (const area of configuracion.areas) {
-                const nodo = configuracion.nodos.find((fila) => fila.codigo === area.nodo)
+            for (const area of compilarFlujo(configuracion).areas) {
                 await Vacante.update(
-                    { activa: area.activo && nodo?.estado === 'activo' },
+                    { activa: area.activo },
                     { where: { clave: area.clave }, transaction: transaccion },
                 )
             }
@@ -177,12 +180,12 @@ export const simularFlujoBot = async (req, res) => {
             })
         }
         const catalogo = await Vacante.findAll({ attributes: ['id', 'clave', 'activa'] })
+        const compilado = compilarFlujo(configuracion)
         const vacantes = catalogo.map((fila) => ({
             id: fila.id,
             clave: fila.clave,
             activa:
-                configuracion.areas.find((area) => area.clave === fila.clave)?.activo ??
-                fila.activa,
+                compilado.areas.find((area) => area.clave === fila.clave)?.activo ?? fila.activa,
         }))
         const sesion = {
             paso: entrada?.paso || 'M00',
@@ -193,7 +196,7 @@ export const simularFlujoBot = async (req, res) => {
             },
         }
         const servicio = new ReclutamientoService({
-            ...compilarFlujo(configuracion),
+            ...compilado,
             cargarConfiguracion: false,
             modelos: {
                 SesionReclutamiento: {

@@ -96,6 +96,7 @@ class PanelService {
         return {
             id: String(conversacion.id),
             nombre: datos.nombre || conversacion.contacto.nombre || conversacion.contacto.telefono,
+            nombreWhatsApp: conversacion.contacto.nombre || null,
             telefono: conversacion.contacto.telefono,
             ciudad: datos.ciudad || 'Sin registrar',
             vacante:

@@ -211,8 +211,22 @@ test(
                 assert.equal(lista.status, 200)
                 assert.equal(lista.data.conversaciones.length, 1)
                 assert.equal(lista.data.conversaciones[0].nombre, 'Nombre registrado')
+                assert.equal(lista.data.conversaciones[0].nombreWhatsApp, 'Contacto de prueba')
                 const ficha = await solicitar(`/conversaciones/${id}`, token)
                 assert.equal(ficha.status, 200)
+                assert.equal(ficha.data.nombreWhatsApp, 'Contacto de prueba')
+                assert.equal(ficha.data.telefono, '525555555580')
+                await modelos.Contacto.update(
+                    { nombre: null },
+                    { where: { id: conversacion.contacto_id } },
+                )
+                const sinPerfil = await solicitar(`/conversaciones/${id}`, token)
+                assert.equal(sinPerfil.data.nombreWhatsApp, null)
+                assert.equal(sinPerfil.data.nombre, 'Nombre registrado')
+                await modelos.Contacto.update(
+                    { nombre: 'Contacto de prueba' },
+                    { where: { id: conversacion.contacto_id } },
+                )
                 assert.equal(ficha.data.mensajes.length, 2)
                 assert.equal(ficha.data.ventanaAbierta, true)
                 const nota = await solicitar(`/conversaciones/${id}/nota`, token, 'PUT', {
@@ -1179,6 +1193,78 @@ test(
                 )
                 assert.equal(graficaIndividual.data.actividadDiaria[0].atendidas, 1)
                 assert.equal(graficaIndividual.data.actividadDiaria[28].atendidas, 0)
+                // El bot cuenta chats distintos por dia, incluso despues de derivarlos a humano.
+                const contactoBot = await modelos.Contacto.create({ telefono: '525555555591' })
+                const chatBot = await modelos.Conversacion.create({
+                    contacto_id: contactoBot.id,
+                    numero_empresa_id: '12345',
+                    ultimo_mensaje_en: new Date(),
+                    estado: 'humano',
+                    usuario_id: uno.id,
+                })
+                const contactoEliminado = await modelos.Contacto.create({
+                    telefono: '525555555592',
+                })
+                const chatEliminado = await modelos.Conversacion.create({
+                    contacto_id: contactoEliminado.id,
+                    numero_empresa_id: '12345',
+                    ultimo_mensaje_en: new Date(),
+                    eliminado_en: new Date(),
+                })
+                const mensajeBot = {
+                    conversacion_id: chatBot.id,
+                    direccion: 'saliente',
+                    contenido: 'Respuesta de prueba de indicadores',
+                    procesamiento: 'aceptado',
+                    usuario_id: null,
+                    creado_en: new Date('2024-02-01T06:00:00.000Z'),
+                }
+                await modelos.Mensaje.bulkCreate([
+                    mensajeBot,
+                    { ...mensajeBot, creado_en: new Date('2024-02-01T07:00:00.000Z') },
+                    { ...mensajeBot, conversacion_id: chat.id },
+                    { ...mensajeBot, creado_en: new Date('2024-03-01T05:59:59.999Z') },
+                    { ...mensajeBot, creado_en: new Date('2024-02-01T05:59:59.999Z') },
+                    { ...mensajeBot, creado_en: new Date('2024-03-01T06:00:00.000Z') },
+                    ...[
+                        'fallido',
+                        'incierto',
+                        'pendiente',
+                        'enviando',
+                        'simulado',
+                        'cancelado',
+                    ].map((procesamiento) => ({
+                        ...mensajeBot,
+                        procesamiento,
+                        creado_en: new Date('2024-02-02T06:00:00.000Z'),
+                    })),
+                    ...[
+                        { direccion: 'entrante' },
+                        { usuario_id: uno.id },
+                        { estado_entrega: 'fallido' },
+                        { conversacion_id: ajena.id },
+                        { conversacion_id: chatEliminado.id },
+                    ].map((cambios) => ({
+                        ...mensajeBot,
+                        ...cambios,
+                        creado_en: new Date('2024-02-02T06:00:00.000Z'),
+                    })),
+                ])
+                const actividadBot = await solicitar('/indicadores?mes=2024-02', tokenAdmin)
+                assert.equal(actividadBot.status, 200)
+                assert.equal(actividadBot.data.actividadDiariaBot.length, 29)
+                assert.equal(actividadBot.data.actividadDiariaBot[0].atendidas, 2)
+                assert.equal(actividadBot.data.actividadDiariaBot[1].atendidas, 0)
+                assert.equal(actividadBot.data.actividadDiariaBot[28].atendidas, 1)
+                const botReclutador = await solicitar(
+                    `/indicadores?mes=2024-02&usuarioId=${dos.id}`,
+                    tokenDos,
+                )
+                assert.deepEqual(
+                    botReclutador.data.actividadDiariaBot,
+                    actividadBot.data.actividadDiariaBot,
+                )
+                await chatBot.update({ estado: 'cerrada' })
                 assert.equal(mensual.status, 200)
                 assert.equal(mensual.data.mes, '2024-02')
                 assert.equal(mensual.data.desde, '2024-02-01')
@@ -1582,6 +1668,14 @@ test(
                     }
                 }
                 const flujo = inicial.data.configuracion
+                flujo.grupos = [...new Set(flujo.nodos.map((nodo) => nodo.grupo))].map(
+                    (nombre, columna) => ({ nombre, columna }),
+                )
+                flujo.grupos.push({ nombre: 'Seguimiento', columna: flujo.grupos.length })
+                flujo.nodos = flujo.nodos.map((nodo, indice) => ({
+                    ...nodo,
+                    posicion: { columna: indice % 4, fila: Math.floor(indice / 4) },
+                }))
                 flujo.nodos.find((nodo) => nodo.codigo === 'M00').texto =
                     'Bienvenido a la prueba del editor'
                 const guardado = await solicitar('/flujo-bot', admin, 'PUT', {
@@ -1590,6 +1684,10 @@ test(
                 })
                 assert.equal(guardado.status, 200)
                 assert.equal(guardado.data.revision, 1)
+                assert.deepEqual(guardado.data.configuracion.nodos, flujo.nodos)
+                const recargado = await solicitar('/flujo-bot', admin)
+                assert.deepEqual(recargado.data.configuracion.nodos, flujo.nodos)
+                assert.deepEqual(recargado.data.configuracion.grupos, flujo.grupos)
                 assert.equal((await modelos.ConfiguracionFlujo.findByPk(1)).publicado, null)
                 assert.equal(
                     (
@@ -1634,6 +1732,14 @@ test(
                 assert.equal(publicado.data.version, 1)
                 assert.equal(publicado.data.revision, 2)
                 assert.equal(publicado.data.pendientePublicar, false)
+                assert.deepEqual(
+                    (await modelos.ConfiguracionFlujo.findByPk(1)).publicado.grupos,
+                    flujo.grupos,
+                )
+                assert.deepEqual(
+                    (await modelos.ConfiguracionFlujo.findByPk(1)).publicado.nodos,
+                    flujo.nodos,
+                )
                 assert.equal(
                     (await solicitar('/flujo-bot/publicar', admin, 'POST', { revision: 2 })).status,
                     400,
@@ -1682,6 +1788,112 @@ test(
                         })
                     ).status,
                     400,
+                )
+            },
+        )
+
+        await contexto.test(
+            'desactivar, publicar y reactivar un paso conserva rutas y recupera sesiones del simulador',
+            async () => {
+                const admin = (await login('admin@example.test')).data.token
+                const actual = await solicitar('/flujo-bot', admin)
+                const flujo = structuredClone(actual.data.base)
+                const nodo = flujo.nodos.find((fila) => fila.codigo === 'P01')
+                const conexiones = structuredClone(nodo.opciones)
+                nodo.habilitado = false
+                const guardado = await solicitar('/flujo-bot', admin, 'PUT', {
+                    revision: actual.data.revision,
+                    configuracion: flujo,
+                })
+                assert.equal(guardado.status, 200)
+                const publicado = await solicitar('/flujo-bot/publicar', admin, 'POST', {
+                    revision: guardado.data.revision,
+                })
+                assert.equal(publicado.status, 200)
+                assert.equal(
+                    publicado.data.configuracion.nodos.find((fila) => fila.codigo === 'P01')
+                        .habilitado,
+                    false,
+                )
+                const modelo = await modelos.ConfiguracionFlujo.findByPk(1)
+                assert.equal(
+                    modelo.publicado.nodos.find((fila) => fila.codigo === 'P01').habilitado,
+                    false,
+                )
+                const pruebas = await Promise.all([
+                    modelos.Mensaje.count(),
+                    modelos.SesionReclutamiento.count(),
+                    modelos.Contacto.count(),
+                ])
+                const sesion = {
+                    paso: 'P01',
+                    datos: {
+                        flujoMaestro: {
+                            area: 'produccion',
+                            turno: 'P01',
+                            anteriores: ['M00', 'V00', 'P00'],
+                        },
+                    },
+                }
+                const simulado = await solicitar('/flujo-bot/simular', admin, 'POST', {
+                    configuracion: publicado.data.configuracion,
+                    mensaje: '1',
+                    sesion,
+                })
+                assert.equal(simulado.status, 200)
+                assert.equal(simulado.data.sesion.paso, 'P00')
+                assert.match(simulado.data.texto, /ya no está disponible/)
+                assert.doesNotMatch(simulado.data.texto, /1\. Matutino/)
+                assert.match(simulado.data.texto, /2\. Vespertino/)
+                assert.deepEqual(
+                    await Promise.all([
+                        modelos.Mensaje.count(),
+                        modelos.SesionReclutamiento.count(),
+                        modelos.Contacto.count(),
+                    ]),
+                    pruebas,
+                )
+                const reactivado = structuredClone(publicado.data.configuracion)
+                reactivado.nodos.find((fila) => fila.codigo === 'P01').habilitado = true
+                const guardadoActivo = await solicitar('/flujo-bot', admin, 'PUT', {
+                    revision: publicado.data.revision,
+                    configuracion: reactivado,
+                })
+                assert.equal(guardadoActivo.status, 200)
+                const publicadoActivo = await solicitar('/flujo-bot/publicar', admin, 'POST', {
+                    revision: guardadoActivo.data.revision,
+                })
+                assert.equal(publicadoActivo.status, 200)
+                assert.deepEqual(
+                    publicadoActivo.data.configuracion.nodos.find((fila) => fila.codigo === 'P01')
+                        .opciones,
+                    conexiones,
+                )
+                const activo = await solicitar('/flujo-bot/simular', admin, 'POST', {
+                    configuracion: publicadoActivo.data.configuracion,
+                    mensaje: '1',
+                    sesion: simulado.data.sesion,
+                })
+                assert.equal(activo.status, 200)
+                assert.equal(activo.data.sesion.paso, 'P01')
+                const areaApagada = structuredClone(reactivado)
+                areaApagada.nodos.find((fila) => fila.codigo === 'P00').habilitado = false
+                const guardadoArea = await solicitar('/flujo-bot', admin, 'PUT', {
+                    revision: publicadoActivo.data.revision,
+                    configuracion: areaApagada,
+                })
+                assert.equal(guardadoArea.status, 200)
+                assert.equal(
+                    (
+                        await solicitar('/flujo-bot/publicar', admin, 'POST', {
+                            revision: guardadoArea.data.revision,
+                        })
+                    ).status,
+                    200,
+                )
+                assert.equal(
+                    (await modelos.Vacante.findOne({ where: { clave: 'produccion' } })).activa,
+                    false,
                 )
             },
         )
